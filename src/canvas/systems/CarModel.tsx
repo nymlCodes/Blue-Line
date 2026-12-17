@@ -1,11 +1,11 @@
 'use client';
 
-import { useFrame, type ThreeEvent } from '@react-three/fiber';
+import type { ThreeEvent } from '@react-three/fiber';
 import { useRef } from 'react';
 import * as THREE from 'three';
 import type { VehicleSpec } from '@/data/schema';
+import { useLateralGlide } from '@/hooks/useLateralGlide';
 import { useVehicleRig } from '@/hooks/useVehicleRig';
-import { dampValue, displacementToWheelRadians } from '@/lib/three/math';
 
 interface CarModelProps {
   url: string;
@@ -25,9 +25,8 @@ interface CarModelProps {
 }
 
 /**
- * Shared vehicle renderer consuming AssetManager via useVehicleRig.
- * Uses a single invisible bounding hitbox mesh for clean raycasting without
- * triggering per-submesh pointer flicker.
+ * Shared vehicle renderer consuming AssetManager via useVehicleRig and
+ * bounded lateral motion via useLateralGlide.
  */
 export function CarModel({
   url,
@@ -45,46 +44,18 @@ export function CarModel({
     overrideAccentHex
   );
   const groupRef = useRef<THREE.Group>(null);
-  const speedMultiplierRef = useRef(1);
-  const phaseOffsetRef = useRef(0);
 
-  useFrame((_, delta) => {
-    const group = groupRef.current;
-    if (!group || !scene) return;
-
-    const dt = Math.min(delta, 0.05);
-
-    if (lateralMotion?.enabled) {
-      const targetMult = lateralMotion.paused ? 0 : 1;
-      speedMultiplierRef.current = dampValue(
-        speedMultiplierRef.current,
-        targetMult,
-        5.0,
-        dt
-      );
-
-      const dir = lateralMotion.direction === 'ltr' ? 1 : -1;
-      const distDelta =
-        dir * lateralMotion.speedMps * speedMultiplierRef.current * dt;
-      phaseOffsetRef.current += distDelta;
-
-      const halfSpan = lateralMotion.spanM / 2;
-      if (phaseOffsetRef.current > halfSpan) {
-        phaseOffsetRef.current = -halfSpan;
-      } else if (phaseOffsetRef.current < -halfSpan) {
-        phaseOffsetRef.current = halfSpan;
-      }
-
-      group.position.x = position[0] + phaseOffsetRef.current;
-
-      const wheelDeltaRad = displacementToWheelRadians(
-        Math.abs(distDelta),
-        rig.wheelRadiusM
-      );
-      rotateWheels(wheelDeltaRad);
-    } else {
-      group.position.x = position[0];
-    }
+  useLateralGlide({
+    groupRef,
+    active: Boolean(scene),
+    enabled: Boolean(lateralMotion?.enabled),
+    direction: lateralMotion?.direction ?? 'ltr',
+    speedMps: lateralMotion?.speedMps ?? 0.65,
+    spanM: lateralMotion?.spanM ?? 4.2,
+    wheelRadiusM: rig.wheelRadiusM,
+    paused: Boolean(lateralMotion?.paused),
+    baseX: position[0],
+    rotateWheels,
   });
 
   if (!scene) {

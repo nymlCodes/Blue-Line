@@ -2,9 +2,10 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useState, useSyncExternalStore } from 'react';
+import { useSyncExternalStore, type MouseEvent } from 'react';
 import { QUALITY_PRESETS, type QualityTier } from '@/config/quality';
 import { BRAND_IDENTITY, Z_INDEX_TOKENS } from '@/config/tokens';
+import { useSceneNavigation } from '@/hooks/useSceneNavigation';
 import { AssetManager } from '@/lib/three/assetCache';
 import { useQualityStore } from '@/stores/qualityStore';
 import { useSceneStore } from '@/stores/sceneStore';
@@ -19,7 +20,7 @@ const POC_ROUTES = [
 export function PocNavAndTelemetry() {
   const pathname = usePathname();
   const router = useRouter();
-  const [panelOpen, setPanelOpen] = useState(true);
+  const { transitionPhase, navigateTo } = useSceneNavigation();
 
   const routeMode = useSceneStore((s) => s.routeMode);
   const activeSlug = useSceneStore((s) => s.activeSlug);
@@ -28,6 +29,7 @@ export function PocNavAndTelemetry() {
   const canvasDomId = useSceneStore((s) => s.canvasDomId);
   const hoveredVehicle = useSceneStore((s) => s.hoveredVehicle);
   const focusMode = useSceneStore((s) => s.focusMode);
+  const debugHudOpen = useSceneStore((s) => s.debugHudOpen);
   const cloneTestEnabled = useSceneStore((s) => s.cloneTestEnabled);
   const rendererMemory = useSceneStore((s) => s.rendererMemory);
 
@@ -41,6 +43,16 @@ export function PocNavAndTelemetry() {
     AssetManager.getSnapshot,
     AssetManager.getSnapshot
   );
+
+  const handleNavClick = (
+    e: MouseEvent<HTMLAnchorElement>,
+    href: string
+  ) => {
+    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      navigateTo(href);
+    }
+  };
 
   const handleRapidCancelTest = () => {
     router.push('/cars/test-a');
@@ -75,6 +87,7 @@ export function PocNavAndTelemetry() {
         <div className="pointer-events-auto flex items-center gap-3">
           <Link
             href="/"
+            onClick={(e) => handleNavClick(e, '/')}
             className="font-display text-sm tracking-[0.28em] text-pure-white"
           >
             {BRAND_IDENTITY.name}
@@ -91,6 +104,7 @@ export function PocNavAndTelemetry() {
               <Link
                 key={route.href}
                 href={route.href}
+                onClick={(e) => handleNavClick(e, route.href)}
                 className={`border px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.14em] transition-colors ${
                   active
                     ? 'border-electric-blue bg-electric-blue/20 text-pure-white'
@@ -103,15 +117,15 @@ export function PocNavAndTelemetry() {
           })}
           <button
             type="button"
-            onClick={() => setPanelOpen((v) => !v)}
+            onClick={() => useSceneStore.getState().setDebugHudOpen(!debugHudOpen)}
             className="border border-white/15 bg-obsidian/80 px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.14em] text-silver-muted hover:text-pure-white"
           >
-            {panelOpen ? 'Hide HUD' : 'Show HUD'}
+            {debugHudOpen ? 'Hide HUD' : 'Show HUD'}
           </button>
         </div>
       </nav>
 
-      {panelOpen && (
+      {debugHudOpen && (
         <aside
           data-testid="poc-telemetry-hud"
           className="pointer-events-auto fixed bottom-3 right-3 w-[calc(100vw-1.5rem)] max-w-sm border border-white/15 bg-obsidian/85 p-3 font-mono text-[11px] text-metallic-silver backdrop-blur-md md:bottom-5 md:right-5"
@@ -129,7 +143,10 @@ export function PocNavAndTelemetry() {
           <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10px]">
             <div>
               Route: <span className="text-pure-white">{routeMode}</span>
-              {activeSlug ? ` (${activeSlug})` : ''}
+              {activeSlug ? ` (${activeSlug})` : ''} ·{' '}
+              <span data-testid="transition-phase" className="text-electric-blue">
+                {transitionPhase}
+              </span>
             </div>
             <div>
               Canvas ID:{' '}

@@ -3,6 +3,7 @@ import { JetBrains_Mono, Space_Grotesk, Syne } from 'next/font/google';
 import type { ReactNode } from 'react';
 import { PersistentCanvasShell } from '@/canvas/PersistentCanvasShell';
 import { PocNavAndTelemetry } from '@/components/layout/PocNavAndTelemetry';
+import { RuntimeLifecycleBridge } from '@/components/layout/RuntimeLifecycleBridge';
 import { BRAND_IDENTITY, Z_INDEX_TOKENS } from '@/config/tokens';
 import './globals.css';
 
@@ -44,6 +45,7 @@ export default function RootLayout({
       className={`${spaceGrotesk.variable} ${syne.variable} ${jetbrainsMono.variable}`}
     >
       <body className="bg-deep-black text-pure-white font-sans antialiased">
+        <RuntimeLifecycleBridge />
         <PersistentCanvasShell />
         <PocNavAndTelemetry />
         <div

@@ -1,98 +1,53 @@
 'use client';
 
+import { AtmosphereSystem } from '@/canvas/systems/AtmosphereSystem';
+import { BackdropSystem } from '@/canvas/systems/BackdropSystem';
+import { FloorSystem } from '@/canvas/systems/FloorSystem';
+import { LightingRig } from '@/canvas/systems/LightingRig';
+import type { QualityTier } from '@/config/quality';
 import type { EnvironmentConfig } from '@/data/schema';
+import { useQualityStore } from '@/stores/qualityStore';
 
 interface EnvironmentStageProps {
   config: EnvironmentConfig;
   shadowsEnabled: boolean;
   shadowMapSize: number;
+  tier?: QualityTier;
 }
 
 /**
- * Minimal configuration-driven environment stage for Phase 1A PoC.
- * Driven strictly by EnvironmentConfig so zero scene boilerplate is duplicated.
+ * Configuration-driven environment composition layer uniting BackdropSystem,
+ * FloorSystem, LightingRig, and AtmosphereSystem without scene duplication.
  */
 export function EnvironmentStage({
   config,
   shadowsEnabled,
   shadowMapSize,
+  tier: explicitTier,
 }: EnvironmentStageProps) {
-  const { backdrop, floor, lighting, atmosphere } = config;
+  const storeTier = useQualityStore((s) => s.tier);
+  const prefersReducedMotion = useQualityStore((s) => s.prefersReducedMotion);
+  const tier = explicitTier ?? storeTier;
 
   return (
-    <group>
-      <color attach="background" args={[atmosphere.fogColor]} />
-      <fog
-        attach="fog"
-        args={[atmosphere.fogColor, atmosphere.fogNear, atmosphere.fogFar]}
+    <group name={`environment-stage-${config.id}`}>
+      <AtmosphereSystem
+        config={config}
+        tier={tier}
+        prefersReducedMotion={prefersReducedMotion}
       />
-
-      {/* Base Studio Illumination */}
-      <ambientLight intensity={0.35 * lighting.hdriIntensity} color={lighting.fillLight.color} />
-      <hemisphereLight
-        args={[lighting.keyLight.color, floor.stripColor, lighting.fillLight.intensity * 0.45]}
+      <LightingRig
+        config={config}
+        tier={tier}
+        shadowsEnabled={shadowsEnabled}
+        shadowMapSize={shadowMapSize}
       />
-
-      <directionalLight
-        position={lighting.keyLight.position}
-        color={lighting.keyLight.color}
-        intensity={lighting.keyLight.intensity}
-        castShadow={shadowsEnabled}
-        shadow-mapSize-width={shadowMapSize}
-        shadow-mapSize-height={shadowMapSize}
+      <FloorSystem
+        config={config}
+        tier={tier}
+        shadowsEnabled={shadowsEnabled}
       />
-
-      <directionalLight
-        position={lighting.rimLight.position}
-        color={lighting.rimLight.color}
-        intensity={lighting.rimLight.intensity}
-      />
-
-      {lighting.accentLights.map((accent, idx) => (
-        <pointLight
-          key={idx}
-          position={accent.position}
-          color={accent.color}
-          intensity={accent.intensity}
-          distance={accent.distance}
-        />
-      ))}
-
-      {/* Ground Plane */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow={shadowsEnabled}>
-        <planeGeometry args={[60, 60]} />
-        <meshStandardMaterial
-          color={backdrop.primaryColor}
-          roughness={floor.roughness}
-          metalness={floor.metalness}
-        />
-      </mesh>
-
-      {/* Architectural Floor Light Strips (config-driven) */}
-      {floor.lightStrips && (
-        <group position={[0, 0.004, 0]}>
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 1.8]}>
-            <planeGeometry args={[12, 0.035]} />
-            <meshBasicMaterial color={floor.stripColor} />
-          </mesh>
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, -1.8]}>
-            <planeGeometry args={[12, 0.035]} />
-            <meshBasicMaterial color={floor.stripColor} />
-          </mesh>
-        </group>
-      )}
-
-      {/* Minimal Backdrop Silhouette Indicator */}
-      {backdrop.variant === 'neon-tunnel' && (
-        <group>
-          {[-4, 0, 4].map((zPos) => (
-            <mesh key={zPos} position={[0, 2.2, zPos]}>
-              <torusGeometry args={[4.4, 0.035, 8, 48, Math.PI]} />
-              <meshBasicMaterial color={floor.stripColor} />
-            </mesh>
-          ))}
-        </group>
-      )}
+      <BackdropSystem config={config} tier={tier} />
     </group>
   );
 }

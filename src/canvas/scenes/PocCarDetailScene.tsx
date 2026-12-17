@@ -1,13 +1,15 @@
 'use client';
 
+import { useSearchParams } from 'next/navigation';
 import { useMemo } from 'react';
 import { CameraRig } from '@/canvas/systems/CameraRig';
 import { CarModel } from '@/canvas/systems/CarModel';
 import { EnvironmentStage } from '@/canvas/systems/EnvironmentStage';
 import { QUALITY_PRESETS } from '@/config/quality';
 import { getVehicleBySlug } from '@/data/cars';
-import { resolveVehicleEnvironment } from '@/data/environments';
+import { ENVIRONMENT_PRESETS, resolveVehicleEnvironment } from '@/data/environments';
 import { getPocVehicleBySlug } from '@/data/pocVehicles';
+import { useVehicleInteraction } from '@/hooks/useVehicleInteraction';
 import { useQualityStore } from '@/stores/qualityStore';
 import { useSceneStore } from '@/stores/sceneStore';
 
@@ -16,18 +18,14 @@ interface PocCarDetailSceneProps {
 }
 
 /**
- * Minimal Phase 1A PoC Car Detail scene.
- * Validates per-vehicle environment switching, hover-pause, click-to-focus,
- * and optional dual-clone material isolation via cloneTestEnabled.
+ * Minimal Phase 1A/1B Car Detail scene using shared vehicle rig & interaction hooks.
  */
 export function PocCarDetailScene({ slug }: PocCarDetailSceneProps) {
+  const searchParams = useSearchParams();
   const tier = useQualityStore((s) => s.tier);
-  const prefersReducedMotion = useQualityStore((s) => s.prefersReducedMotion);
-  const hoveredVehicle = useSceneStore((s) => s.hoveredVehicle);
-  const focusMode = useSceneStore((s) => s.focusMode);
   const cloneTestEnabled = useSceneStore((s) => s.cloneTestEnabled);
-  const setHoveredVehicle = useSceneStore((s) => s.setHoveredVehicle);
-  const setFocusMode = useSceneStore((s) => s.setFocusMode);
+  const { isPaused, focusMode, onPointerOver, onPointerOut, onClick } =
+    useVehicleInteraction(!cloneTestEnabled);
 
   const preset = QUALITY_PRESETS[tier];
   const vehicle = useMemo(
@@ -35,13 +33,19 @@ export function PocCarDetailScene({ slug }: PocCarDetailSceneProps) {
     [slug]
   );
 
+  const envQuery = searchParams?.get('env');
+  const resolvedPresetId =
+    envQuery && ENVIRONMENT_PRESETS[envQuery]
+      ? envQuery
+      : (vehicle?.environmentPresetId ?? 'obsidian-void');
+
   const envConfig = useMemo(
     () =>
       resolveVehicleEnvironment(
-        vehicle?.environmentPresetId ?? 'obsidian-void',
-        vehicle?.environmentOverrides
+        resolvedPresetId,
+        envQuery && ENVIRONMENT_PRESETS[envQuery] ? undefined : vehicle?.environmentOverrides
       ),
-    [vehicle]
+    [resolvedPresetId, envQuery, vehicle]
   );
 
   if (!vehicle) {
@@ -68,24 +72,15 @@ export function PocCarDetailScene({ slug }: PocCarDetailSceneProps) {
         rig={vehicle.rig}
         position={[0, 0, cloneTestEnabled ? -1.1 : 0]}
         lateralMotion={{
-          enabled: !prefersReducedMotion && !cloneTestEnabled,
+          enabled: !cloneTestEnabled,
           direction: vehicle.motion.lateralDirection,
           speedMps: vehicle.motion.lateralSpeedMps,
           spanM: vehicle.motion.lateralSpanM,
-          paused: hoveredVehicle,
+          paused: isPaused,
         }}
-        onPointerOver={(e) => {
-          e.stopPropagation();
-          setHoveredVehicle(true);
-        }}
-        onPointerOut={(e) => {
-          e.stopPropagation();
-          setHoveredVehicle(false);
-        }}
-        onClick={(e) => {
-          e.stopPropagation();
-          setFocusMode(!useSceneStore.getState().focusMode);
-        }}
+        onPointerOver={onPointerOver}
+        onPointerOut={onPointerOut}
+        onClick={onClick}
       />
 
       {cloneTestEnabled && (

@@ -109,63 +109,79 @@ export function useVehicleRig(
       wheelsRef.current = [];
     }
 
-    AssetManager.acquireVehicle(url, controller.signal)
-      .then((acquired) => {
-        if (!mounted || controller.signal.aborted) {
-          acquired.release();
-          return;
-        }
+    let cancelled = false;
 
-        const currentRig = rigRef.current;
-        applyPaintOverrides(
-          acquired.instanceMaterials,
-          currentRig.paintOverrides,
-          overrideColorRef.current
-        );
+    const startAcquire = (retriesLeft: number) => {
+      if (cancelled || !mounted || controller.signal.aborted) return;
 
-        const wheelNames = [
-          currentRig.wheelNodes.fl,
-          currentRig.wheelNodes.fr,
-          currentRig.wheelNodes.rl,
-          currentRig.wheelNodes.rr,
-        ];
-        const resolvedWheels: THREE.Object3D[] = [];
-        for (const name of wheelNames) {
-          const node = acquired.scene.getObjectByName(name);
-          if (node) resolvedWheels.push(node);
-        }
+      AssetManager.acquireVehicle(url, controller.signal)
+        .then((acquired) => {
+          if (cancelled || !mounted || controller.signal.aborted) {
+            acquired.release();
+            return;
+          }
 
-        const box = new THREE.Box3().setFromObject(acquired.scene);
-        const size = new THREE.Vector3();
-        const center = new THREE.Vector3();
-        box.getSize(size);
-        box.getCenter(center);
+          const currentRig = rigRef.current;
+          applyPaintOverrides(
+            acquired.instanceMaterials,
+            currentRig.paintOverrides,
+            overrideColorRef.current
+          );
 
-        activeHandleRef.current = acquired;
-        wheelsRef.current = resolvedWheels;
+          const wheelNames = [
+            currentRig.wheelNodes.fl,
+            currentRig.wheelNodes.fr,
+            currentRig.wheelNodes.rl,
+            currentRig.wheelNodes.rr,
+          ];
+          const resolvedWheels: THREE.Object3D[] = [];
+          for (const name of wheelNames) {
+            const node = acquired.scene.getObjectByName(name);
+            if (node) resolvedWheels.push(node);
+          }
 
-        setAsyncState({
-          url,
-          scene: acquired.scene,
-          boundsSize: size,
-          boundsCenter: center,
-          error: null,
+          const box = new THREE.Box3().setFromObject(acquired.scene);
+          const size = new THREE.Vector3();
+          const center = new THREE.Vector3();
+          box.getSize(size);
+          box.getCenter(center);
+
+          activeHandleRef.current = acquired;
+          wheelsRef.current = resolvedWheels;
+
+          setAsyncState({
+            url,
+            scene: acquired.scene,
+            boundsSize: size,
+            boundsCenter: center,
+            error: null,
+          });
+        })
+        .catch((err: unknown) => {
+          if (cancelled || !mounted || controller.signal.aborted) return;
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            if (retriesLeft > 0) {
+              queueMicrotask(() => startAcquire(retriesLeft - 1));
+            }
+            return;
+          }
+          setAsyncState({
+            url,
+            scene: null,
+            boundsSize: DEFAULT_BOUNDS_SIZE,
+            boundsCenter: DEFAULT_BOUNDS_CENTER,
+            error:
+              err instanceof Error ? err.message : 'Failed to load vehicle GLB',
+          });
         });
-      })
-      .catch((err: unknown) => {
-        if (!mounted || controller.signal.aborted) return;
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        setAsyncState({
-          url,
-          scene: null,
-          boundsSize: DEFAULT_BOUNDS_SIZE,
-          boundsCenter: DEFAULT_BOUNDS_CENTER,
-          error:
-            err instanceof Error ? err.message : 'Failed to load vehicle GLB',
-        });
-      });
+    };
+
+    // Defer by 1 microtask so React Strict Mode synchronous mount->cleanup->remount
+    // skips the discarded first mount without triggering an abort on AssetManager.
+    queueMicrotask(() => startAcquire(1));
 
     return () => {
+      cancelled = true;
       mounted = false;
       controller.abort();
       if (activeHandleRef.current) {
