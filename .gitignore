@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Next.js
+.next/
+out/
+build/
+next-env.d.ts
+
+# Environment
+.env
+.env*.local
+
+# Debug & OS
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Raw high-poly 3D source files (process via scripts/optimize-models.mjs before publishing)
+raw-assets/
