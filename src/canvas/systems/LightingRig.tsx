@@ -1,7 +1,9 @@
 'use client';
 
-import { Environment, Lightformer } from '@react-three/drei';
-import { memo, useMemo } from 'react';
+import { Lightformer } from '@react-three/drei';
+import { createPortal, useThree } from '@react-three/fiber';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
 import type { QualityTier } from '@/config/quality';
 import type { EnvironmentConfig } from '@/data/schema';
 
@@ -15,30 +17,95 @@ interface LightingRigProps {
 interface ProceduralEnvProps {
   hdriPreset: string;
   intensity: number;
-  resolution: number;
   keyColor: string;
   rimColor: string;
   fillColor: string;
 }
 
+export interface PmremLifecycleStats {
+  generations: number;
+  disposals: number;
+  activeTargets: number;
+  lastEnvKey: string | null;
+}
+
+declare global {
+  interface Window {
+    __BLUE_LINE_PMREM_STATS__?: PmremLifecycleStats;
+  }
+}
+
+const pmremGeneratorsByRenderer = new WeakMap<
+  THREE.WebGLRenderer,
+  THREE.PMREMGenerator
+>();
+
+const pmremStats: PmremLifecycleStats = {
+  generations: 0,
+  disposals: 0,
+  activeTargets: 0,
+  lastEnvKey: null,
+};
+
+function publishPmremStats(): void {
+  if (typeof window !== 'undefined') {
+    window.__BLUE_LINE_PMREM_STATS__ = { ...pmremStats };
+  }
+}
+
+export function getPmremLifecycleStats(): PmremLifecycleStats {
+  return { ...pmremStats };
+}
+
+function getSharedPmremGenerator(gl: THREE.WebGLRenderer): THREE.PMREMGenerator {
+  let generator = pmremGeneratorsByRenderer.get(gl);
+  if (!generator) {
+    generator = new THREE.PMREMGenerator(gl);
+    generator.compileEquirectangularShader();
+    pmremGeneratorsByRenderer.set(gl, generator);
+
+    const onContextLost = () => {
+      generator?.dispose();
+      pmremGeneratorsByRenderer.delete(gl);
+    };
+    gl.domElement.addEventListener('webglcontextlost', onContextLost, {
+      once: true,
+    });
+  }
+  return generator;
+}
+
 /**
- * Memoized procedural studio IBL using Drei Environment + Lightformers.
- * Memoizing children strictly on preset/colors prevents EnvironmentPortal from
- * re-baking all 6 cubemap faces on unrelated parent renders (e.g. hover/focus).
+ * Procedural studio IBL using Drei Lightformers inside a virtual scene and an
+ * explicitly owned PMREMGenerator.
+ *
+ * Key properties:
+ * - Bakes strictly when preset/color key changes (never on hover, focus, tier,
+ *   intensity, or ordinary React re-renders).
+ * - Supplies a true PMREM texture (`isPMREMTexture === true`) so Three.js
+ *   WebGLEnvironments skips its internal `pmremMaps` WeakMap and never leaks
+ *   secondary render targets on preset/route switches.
+ * - Explicitly disposes every replaced or unmounted PMREM WebGLRenderTarget.
  */
 const ProceduralStudioEnvironment = memo(function ProceduralStudioEnvironment({
   hdriPreset,
   intensity,
-  resolution,
   keyColor,
   rimColor,
   fillColor,
 }: ProceduralEnvProps) {
+  const getThree = useThree((state) => state.get);
+  const [virtualScene] = useState(() => new THREE.Scene());
+
+  const envKey = `${hdriPreset}|${keyColor}|${rimColor}|${fillColor}`;
+
   const lightformers = useMemo(() => {
     const isTunnel = hdriPreset.includes('tunnel');
     const isHorizon = hdriPreset.includes('horizon');
-    const isMuseum = hdriPreset.includes('museum') || hdriPreset.includes('atelier');
-    const isSkylight = hdriPreset.includes('skylight') || hdriPreset.includes('pit');
+    const isMuseum =
+      hdriPreset.includes('museum') || hdriPreset.includes('atelier');
+    const isSkylight =
+      hdriPreset.includes('skylight') || hdriPreset.includes('pit');
 
     return (
       <group>
@@ -95,20 +162,44 @@ const ProceduralStudioEnvironment = memo(function ProceduralStudioEnvironment({
     );
   }, [hdriPreset, keyColor, rimColor, fillColor]);
 
-  return (
-    <Environment
-      frames={1}
-      resolution={resolution}
-      environmentIntensity={intensity}
-    >
-      {lightformers}
-    </Environment>
-  );
+  useLayoutEffect(() => {
+    const { gl, scene } = getThree();
+    const generator = getSharedPmremGenerator(gl);
+    const pmremTarget = generator.fromScene(virtualScene, 0.04, 0.1, 100);
+    const prevEnv = scene.environment;
+
+    scene.environment = pmremTarget.texture;
+    pmremStats.generations += 1;
+    pmremStats.activeTargets += 1;
+    pmremStats.lastEnvKey = envKey;
+    publishPmremStats();
+
+    return () => {
+      if (scene.environment === pmremTarget.texture) {
+        scene.environment = prevEnv;
+      }
+      pmremTarget.dispose();
+      pmremStats.disposals += 1;
+      pmremStats.activeTargets = Math.max(0, pmremStats.activeTargets - 1);
+      publishPmremStats();
+    };
+  }, [getThree, virtualScene, envKey]);
+
+  useLayoutEffect(() => {
+    const { scene } = getThree();
+    const prevIntensity = scene.environmentIntensity;
+    scene.environmentIntensity = intensity;
+    return () => {
+      scene.environmentIntensity = prevIntensity;
+    };
+  }, [getThree, intensity]);
+
+  return createPortal(lightformers, virtualScene);
 });
 
 /**
  * Reusable configuration-driven studio lighting rig (key, rim, fill, accents +
- * lightweight procedural IBL).
+ * explicitly managed procedural IBL).
  */
 export function LightingRig({
   config,
@@ -117,14 +208,33 @@ export function LightingRig({
   shadowMapSize,
 }: LightingRigProps) {
   const { lighting, floor } = config;
-  const envResolution = tier === 'high' ? 128 : 64;
+  const keyLightRef = useRef<THREE.DirectionalLight>(null);
+
+  // Release the key light's shadow-map render target immediately when switching
+  // down to low quality (shadowsEnabled = false) so VRAM is not retained.
+  useEffect(() => {
+    const light = keyLightRef.current;
+    if (!light || shadowsEnabled) return;
+
+    if (light.shadow.map) {
+      if (light.shadow.map.depthTexture) {
+        light.shadow.map.depthTexture.dispose();
+        light.shadow.map.depthTexture = null;
+      }
+      light.shadow.dispose();
+      light.shadow.map = null;
+      light.shadow.mapPass = null;
+    }
+  }, [shadowsEnabled]);
+
+  // Keep signature compatible with tier parameter (reserved for future tier-specific light polish)
+  void tier;
 
   return (
     <group name={`lighting-${lighting.hdriPreset}`}>
       <ProceduralStudioEnvironment
         hdriPreset={lighting.hdriPreset}
         intensity={lighting.hdriIntensity}
-        resolution={envResolution}
         keyColor={lighting.keyLight.color}
         rimColor={lighting.rimLight.color}
         fillColor={lighting.fillLight.color}
@@ -143,6 +253,7 @@ export function LightingRig({
       />
 
       <directionalLight
+        ref={keyLightRef}
         position={lighting.keyLight.position}
         color={lighting.keyLight.color}
         intensity={lighting.keyLight.intensity}
